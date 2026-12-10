@@ -1,4 +1,4 @@
-name:name: Build ESP32 firmware
+name: Build ESP32 firmware
 
 on:
   push:
