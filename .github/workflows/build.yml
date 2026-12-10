@@ -1,4 +1,4 @@
-name: Build ESP32 firmware
+name:name: Build ESP32 firmware
 
 on:
   push:
@@ -22,14 +22,18 @@ jobs:
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@3.0.7
 
-      - name: Bien dich (ESP32 Dev Module, DIO 40MHz, 4MB)
+      - name: Bien dich tat ca sketch esp32_*
         run: |
           FQBN="esp32:esp32:esp32:FlashMode=dio,FlashFreq=40,FlashSize=4M,PartitionScheme=default"
-          arduino-cli compile --fqbn "$FQBN" --export-binaries esp32_wifi_test
-          arduino-cli compile --fqbn "$FQBN" --export-binaries esp32_gps_ais_wifi
+          fail=0
+          for d in esp32_*/; do
+            arduino-cli compile --fqbn "$FQBN" --export-binaries "${d%/}" || fail=1
+          done
           find . -name "*.bin"
+          exit $fail
 
       - name: Dang len Releases
+        if: always()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: firmware
