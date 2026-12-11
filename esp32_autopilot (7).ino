@@ -1,5 +1,9 @@
 /*
-  ESP32 - Cau noi GPS/AIS qua WiFi + MAY LAI TU DONG (v4.1b)
+  ESP32 - Cau noi GPS/AIS qua WiFi + MAY LAI TU DONG (v4.2)
+
+  v4.2: toc do banh lai RIENG HAI CHIEU (RSPD,phai,trai). May lai that thuong be mot chieu nhanh, mot chieu cham;
+        dem chung mot toc do thi goc lai uoc tinh troi dan ve mot phia. Ung dung Hai Trinh 4.5 do bang buoc
+        "Do vong lai tu dong" (hai dau het lai lam moc) roi gui RSPD,R,L + RLAG; khi lai con tu hoc va gui lai.
 
   v4.1: GPS 5 lan/giay - tu do toc do cong GPS, doi len 115200 baud va 5 lan/giay (u-blox, MTK/Quectel, ATGM336H).
         GPS nao khong nhan lenh thi giu nguyen. Xem dong "# GPS: ..." tren cong USB.
@@ -22,7 +26,8 @@
   v4:
   RUD,do          GIU GOC LAI: ESP32 tu chay motor toi goc nay (vong 50 lan/giay). Ung dung Hai Trinh 3.6 gui 5 lan/giay
                   khi AUTO/NAV; mat lenh qua 1,5 giay thi dung motor. Tra loi "OK RUD <goc lai> <L|R|S> [toc do quay do/giay]".
-  RSPD,do/giay    toc do banh lai (luu vao bo nho) · RLIM,do  gioi han goc lai (5..45) · RLAG,ms  tre khoi dong motor (0..200)
+  RSPD,do/giay[,trai]  toc do banh lai phai[,trai] (luu vao bo nho; mot so = ca hai chieu) · RLIM,do  gioi han goc lai (5..45)
+                  RLAG,ms  tre khoi dong motor (0..200)
   RCAL,P|C|S      (co bien tro) ghi diem het trai / giua / het phai
   Tau gui lai: $HCHDT (huong) + $TIROT (toc do quay, do/phut) 10 lan/giay, $PAPS (trang thai), $PAPR (tra loi lenh); web /status (JSON).
 
@@ -152,7 +157,7 @@ float targetHdg = 0, rudderEst = 0, rudderCmd = 0, iTerm = 0;
 int wantDir = 0, motorDir = 0, jogDir = 0;
 // v4
 Preferences prefs;
-float rudLimit = RUDDER_LIMIT_DEF, rudRate = RUDDER_RATE_DEF, gyroCorr = 0, cmdHdg = 0;
+float rudLimit = RUDDER_LIMIT_DEF, rudRate = RUDDER_RATE_DEF, rudRateL = RUDDER_RATE_DEF, gyroCorr = 0, cmdHdg = 0;   // rudRate: be PHAI, rudRateL: be TRAI (v4.2)
 uint16_t motorLagMs = MOTOR_LAG_DEF;
 bool rudMode = false;                        // dang giu goc lai theo lenh RUD cua ung dung
 float rudTarget = 0;
@@ -240,7 +245,7 @@ static void motorTask(uint32_t now) {
 
   if (potCal()) rudderEst = potAngle();        // co bien tro: goc lai that
   else if (motorDir != 0 && now - motorOnSince >= motorLagMs) {   // uoc luong: bo khoang motor moi khoi dong (chua quay that)
-    rudderEst += motorDir * rudRate * dt;
+    rudderEst += motorDir * (motorDir > 0 ? rudRate : rudRateL) * dt;   // v4.2: moi chieu mot toc do
     if (rudderEst > rudLimit + 5) rudderEst = rudLimit + 5;
     if (rudderEst < -rudLimit - 5) rudderEst = -rudLimit - 5;
   }
@@ -266,7 +271,8 @@ static void motorTask(uint32_t now) {
   if (d > 0 && (rudderEst >= rudLimit || limitStbd())) d = 0;
   if (d < 0 && (rudderEst <= -rudLimit || limitPort())) d = 0;
   uint32_t maxRun = MAX_RUN_MS;               // het trai -> het phai mat bao lau + 1,5 s
-  uint32_t full = (uint32_t)(2.0f * rudLimit / (rudRate > 0.5f ? rudRate : 0.5f) * 1000.0f) + 1500;
+  float rMin = rudRate < rudRateL ? rudRate : rudRateL;
+  uint32_t full = (uint32_t)(2.0f * rudLimit / (rMin > 0.5f ? rMin : 0.5f) * 1000.0f) + 1500;
   if (full > maxRun) maxRun = full;
   if (d != 0 && motorDir == d && (now - motorOnSince) > maxRun) {
     d = 0; lockUntil = now + 3000; setAlarm("Motor chay qua lau");
@@ -476,14 +482,17 @@ static const char* handleCommand(const char* in) {
   }
   if (!strcmp(c, "RSPD") || !strcmp(c, "RLIM") || !strcmp(c, "RLAG")) {   // thong so banh lai, luu vao bo nho
     if (!arg || !*arg) {
-      snprintf(rb, sizeof(rb), "OK RSPD %.1f RLIM %.0f RLAG %u", rudRate, rudLimit, (unsigned)motorLagMs);
+      snprintf(rb, sizeof(rb), "OK RSPD %.1f %.1f RLIM %.0f RLAG %u", rudRate, rudRateL, rudLimit, (unsigned)motorLagMs);
       return rb;
     }
     float v = (float)atof(arg);
     if (c[1] == 'S') {
-      if (v < 0.5f || v > 40.0f) return "LOI RSPD 0.5..40 do/giay";
+      const char* sep = strpbrk(arg, ", ");              // v4.2: "RSPD,phai,trai"; mot so = ca hai chieu
+      float vl = sep ? (float)atof(sep + 1) : v;
+      if (v < 0.5f || v > 40.0f || vl < 0.5f || vl > 40.0f) return "LOI RSPD 0.5..40 do/giay";
       if (fabsf(v - rudRate) > 0.05f) { rudRate = v; prefs.putFloat("rspd", v); }
-      snprintf(rb, sizeof(rb), "OK RSPD %.1f", rudRate);
+      if (fabsf(vl - rudRateL) > 0.05f) { rudRateL = vl; prefs.putFloat("rspdL", vl); }
+      snprintf(rb, sizeof(rb), "OK RSPD %.1f %.1f", rudRate, rudRateL);
     } else if (c[2] == 'I') {
       if (v < 5.0f || v > 45.0f) return "LOI RLIM 5..45 do";
       if (fabsf(v - rudLimit) > 0.05f) { rudLimit = v; prefs.putFloat("rlim", v); }
@@ -812,13 +821,13 @@ static void webStatus() {
   uint32_t now = millis();
   long jogLeft = (jogDir != 0 && (int32_t)(jogUntil - now) > 0) ? (long)(jogUntil - now) : 0;
   snprintf(b, sizeof(b),
-           "{\"fw\":\"v4.1\",\"mode\":\"%s\",\"armed\":%d,\"hdg\":%.1f,\"tgt\":%.1f,\"rud\":%.1f,\"cmd\":%.1f,"
+           "{\"fw\":\"v4.2\",\"mode\":\"%s\",\"armed\":%d,\"hdg\":%.1f,\"tgt\":%.1f,\"rud\":%.1f,\"cmd\":%.1f,"
            "\"sog\":%.1f,\"hdgOk\":%d,\"imu\":%d,\"gps\":%d,\"motor\":%d,\"jog\":%ld,\"lock\":%d,\"lim\":%.0f,"
-           "\"rmode\":%d,\"rtgt\":%.1f,\"rspd\":%.1f,\"rlag\":%u,\"pot\":%d,\"rot\":%.2f,\"gcorr\":%.3f,\"ghz\":%.1f,\"gbaud\":%lu,\"boot\":\"%s\",\"up\":%lu,\"alarm\":\"%s\"}",
+           "\"rmode\":%d,\"rtgt\":%.1f,\"rspd\":%.1f,\"rspdL\":%.1f,\"rlag\":%u,\"pot\":%d,\"rot\":%.2f,\"gcorr\":%.3f,\"ghz\":%.1f,\"gbaud\":%lu,\"boot\":\"%s\",\"up\":%lu,\"alarm\":\"%s\"}",
            apMode == AP_AUTO ? "AUTO" : "STBY", armed ? 1 : 0, yaw, targetHdg, rudderEst, rudMode ? rudTarget : rudderCmd,
            sogKn, headingTrusted() ? 1 : 0, imuOk ? 1 : 0, gpsFixOk ? 1 : 0, motorDir, jogLeft,
            (int32_t)(lockUntil - now) > 0 ? 1 : 0, rudLimit,
-           rudMode ? 1 : 0, rudTarget, rudRate, (unsigned)motorLagMs, potCal() ? 1 : 0, yawRateF, gyroCorr, gpsHz, (unsigned long)gpsBaud,
+           rudMode ? 1 : 0, rudTarget, rudRate, rudRateL, (unsigned)motorLagMs, potCal() ? 1 : 0, yawRateF, gyroCorr, gpsHz, (unsigned long)gpsBaud,
            resetText(esp_reset_reason()), (unsigned long)(now / 1000), alarmMsg);
   cors();
   web.send(200, "application/json", b);
@@ -879,7 +888,7 @@ void setup() {
   pinMode(STBY_BUTTON_PIN, INPUT_PULLUP);
   if (USE_LIMIT_SWITCHES) { pinMode(LIMIT_PORT_PIN, INPUT_PULLUP); pinMode(LIMIT_STBD_PIN, INPUT_PULLUP); }
   Serial.begin(115200);
-  Serial.printf("\r\n# Khoi dong v4.1b | ly do: %s\r\n", resetText(esp_reset_reason()));   // in ngay, truoc moi viec khac
+  Serial.printf("\r\n# Khoi dong v4.2 | ly do: %s\r\n", resetText(esp_reset_reason()));   // in ngay, truoc moi viec khac
   Serial.flush();
 
   if (MOTOR_MODE == MOTOR_IN1_IN2) { ledcAttach(MOTOR_PIN_A, MOTOR_PWM_HZ, 8); ledcAttach(MOTOR_PIN_B, MOTOR_PWM_HZ, 8); }
@@ -891,16 +900,17 @@ void setup() {
   delay(800);
 
   Serial.println();
-  Serial.println("# ESP32 GPS + AIS + MAY LAI v4.1b");
+  Serial.println("# ESP32 GPS + AIS + MAY LAI v4.2");
   Serial.printf("# Ly do khoi dong: %s\r\n", resetText(esp_reset_reason()));
   prefs.begin("maylai", false);
   rudRate = prefs.getFloat("rspd", RUDDER_RATE_DEF);
+  rudRateL = prefs.getFloat("rspdL", rudRate);            // v4.2: chua co thi bang chieu phai
   rudLimit = prefs.getFloat("rlim", RUDDER_LIMIT_DEF);
   motorLagMs = prefs.getUShort("rlag", MOTOR_LAG_DEF);
   potPort = prefs.getInt("pP", -1); potMid = prefs.getInt("pC", -1); potStbd = prefs.getInt("pS", -1);
   potPortDeg = prefs.getFloat("pPd", 35); potStbdDeg = prefs.getFloat("pSd", 35);
   if (USE_RUDDER_POT) { analogReadResolution(12); pinMode(RUDDER_POT_PIN, INPUT); }
-  Serial.printf("# Banh lai: %.1f do/giay, gioi han %.0f do, tre motor %u ms, bien tro: %s\r\n", rudRate, rudLimit, (unsigned)motorLagMs,
+  Serial.printf("# Banh lai: phai %.1f / trai %.1f do/giay, gioi han %.0f do, tre motor %u ms, bien tro: %s\r\n", rudRate, rudRateL, rudLimit, (unsigned)motorLagMs,
                 !USE_RUDDER_POT ? "khong" : potCal() ? "da hieu chinh" : "CHUA hieu chinh (RCAL,P / RCAL,C / RCAL,S)");
 
   Wire.begin(IMU_SDA, IMU_SCL);
